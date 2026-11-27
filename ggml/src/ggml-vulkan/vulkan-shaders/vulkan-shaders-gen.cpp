@@ -392,13 +392,47 @@ void string_to_spv_func(std::string name, std::string in_path, std::string out_p
         // }
         // std::cout << std::endl;
 
-        int exit_code = execute_command(cmd, stdout_str, stderr_str);
+        // glslc on QNX intermittently exits 0 with empty stderr and no output file.
+        // The failure is not deterministic: the same command succeeds on a subsequent
+        // attempt. Retry up to 3 times before treating empty output as fatal.
+#ifdef __QNX__
+        constexpr int max_attempts = 3;
+#else
+        constexpr int max_attempts = 1;
+#endif
+        int exit_code = 0;
+        std::string spv;
+        for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+            stdout_str.clear();
+            stderr_str.clear();
+            exit_code = execute_command(cmd, stdout_str, stderr_str);
+            if (exit_code != 0 || !stderr_str.empty()) {
+                break;
+            }
+            spv = read_binary_file(out_path, true);
+            if (!spv.empty()) {
+                break;
+            }
+#ifdef __QNX__
+            if (attempt != max_attempts) {
+                std::cerr << "glslc produced empty output for " << name << ", retrying" << std::endl;
+            }
+#endif
+        }
         if (exit_code != 0 || !stderr_str.empty()) {
             std::cerr << "cannot compile " << name << " (exit code " << exit_code << ")\n\n";
             for (const auto& part : cmd) {
                 std::cerr << part << " ";
             }
             std::cerr << "\n\n" << stderr_str << std::endl;
+            compile_failed = true;
+            return;
+        }
+
+        if (spv.empty()) {
+            // The silent failure mode: exit 0, no stderr, no output file. The checks
+            // above don't see it, and the build would embed a missing shader.
+            std::cerr << "glslc did not produce shader output for " << name << ": " << out_path << std::endl;
             compile_failed = true;
             return;
         }
